@@ -5,10 +5,10 @@ import re
 import time
 import urllib.parse
 
-from . import brands, pcinfo
+from . import brands, pcinfo, places
 
 OPEN = {"abrir", "abre", "abra", "abri", "abro", "abriu", "abrindo", "inicia", "iniciar", "inicie", "executa", "executar", "execute",
-        "entra", "entrar", "entre", "acessa", "acessar", "acesse", "roda", "rodar", "liga", "ligar", "bota", "coloca"}
+        "entra", "entrar", "entre", "acessa", "acessar", "acesse", "roda", "rodar", "liga", "ligar", "bota", "coloca", "mostra", "mostrar", "mostre"}
 SEARCH = {"pesquisa", "pesquisar", "pesquise", "procura", "procurar", "procure", "busca", "buscar", "busque",
           "pesquisando", "procurando"}
 CLOSE = {"fecha", "fechar", "feche", "encerra", "encerrar", "encerre", "finaliza", "finalizar", "mata", "matar"}
@@ -207,7 +207,11 @@ def handle(text, cfg):
     if kind == "close":
         return pcinfo.close_app(target) or f"Não encontrei nenhum programa aberto chamado {' '.join(target)}"
 
-    # abrir: programa instalado ou site conhecido
+    # abrir: pasta/tela do Windows, programa instalado ou site conhecido
+    place = places.match(target)
+    if place:
+        places.open_place(place[1])
+        return f"Abrindo {place[0]}"
     brand, bscore = brands.find(target)
     prog, pscore = find_program(target)
     url = brands.url_of(brand) if brand else None

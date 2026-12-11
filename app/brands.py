@@ -124,7 +124,7 @@ FILLERS = {"o", "a", "os", "as", "no", "na", "nos", "nas", "do", "da", "de", "um
 
 # verbos de pedido nunca fazem parte de um nome ("abre o counter strike")
 VERBS = {"abrir", "abre", "abra", "abri", "abro", "abriu", "abrindo", "pesquisa", "pesquisar", "pesquise", "procura", "procurar", "busca",
-         "buscar", "fecha", "fechar", "feche", "anota", "anote", "inicia", "iniciar", "entra", "entrar"}
+         "buscar", "fecha", "fechar", "feche", "anota", "anote", "inicia", "iniciar", "entra", "entrar", "mostra", "mostrar"}
 
 
 def normalize(text):
