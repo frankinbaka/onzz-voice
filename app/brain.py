@@ -175,7 +175,7 @@ class Brain:
         import subprocess
         import time
         size = cfg.get("brain", "3b")
-        if size not in MODELS or not is_installed(size):
+        if not cfg.get("brain_enabled", True) or size not in MODELS or not is_installed(size):
             return False
         with self._lock:
             if self.size != size or not self.proc or self.proc.poll() is not None:

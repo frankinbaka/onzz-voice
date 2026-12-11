@@ -121,6 +121,7 @@ DEFAULT_CONFIG = {
     "greeting": "Oi, como posso ajudar?",
     "asr": "small",
     "brain": "3b",
+    "brain_enabled": True,
     "precise_mode": False,
     "browser": "chrome",
     "start_with_windows": False,

@@ -1,4 +1,4 @@
-﻿"""Telas do ONZZ Voice."""
+"""Telas do ONZZ Voice."""
 import copy
 import ctypes
 import datetime
@@ -272,6 +272,8 @@ class MainWindow(QMainWindow):
         b = self.bridge
         self.transcriber = asr.Transcriber()
         self.brain = brain.Brain()
+        if self.cfg.get("brain") == "off":
+            self.cfg.update(brain="3b", brain_enabled=False)
         self.listener = Listener(self.speaker, self.transcriber, status=b.status.emit, partial=b.partial.emit,
                                  heard=b.heard.emit, command=b.command.emit, level=b.level.emit)
         b.status.connect(self._on_status)
@@ -379,6 +381,10 @@ class MainWindow(QMainWindow):
         lv.addWidget(self.progress)
         self.main_btn = btn("Pausar", "primary", self._main_button)
         lv.addWidget(self.main_btn)
+        self.brain_toggle = btn("", "ghost", lambda: self._set_brain(not self.cfg.get("brain_enabled", True)))
+        self.brain_toggle.setToolTip("A IA usa uns 2 GB de memória enquanto está ligada. Desligada, a memória "
+                                     "é liberada e os comandos normais continuam funcionando.")
+        lv.addWidget(self.brain_toggle)
         grid.addWidget(left, 5)
 
         right = QVBoxLayout()
@@ -576,7 +582,6 @@ class MainWindow(QMainWindow):
         self.brain_box = QComboBox()
         for k, (lbl, _r, _f) in brain.MODELS.items():
             self.brain_box.addItem(lbl, k)
-        self.brain_box.addItem("Desligado", "off")
         self.brain_box.setCurrentIndex(max(0, self.brain_box.findData(self.cfg.get("brain", "3b"))))
         s.addWidget(self.brain_box)
         self.brain_label = label("", "muted", True)
@@ -640,12 +645,16 @@ class MainWindow(QMainWindow):
         m.addAction(QAction("Abrir", self, triggered=self._restore))
         self.tray_pause = QAction("Pausar", self, triggered=self._toggle_pause)
         m.addAction(self.tray_pause)
+        self.tray_brain = QAction("Cérebro de IA ligado", self, checkable=True,
+                                  triggered=lambda on: self._set_brain(on))
+        m.addAction(self.tray_brain)
         m.addSeparator()
         m.addAction(QAction("Sair", self, triggered=self._quit))
         self.tray.setContextMenu(m)
         self.tray.activated.connect(lambda r: self._restore() if r == QSystemTrayIcon.Trigger else None)
         self.tray.show()
         self._tray_hint_shown = False
+        self._refresh_brain_toggle()
 
     def _restore(self):
         self.showNormal()
@@ -678,7 +687,7 @@ class MainWindow(QMainWindow):
             self._on_status("nomodel")
             return
         self.listener.start(self.cfg, path)
-        if brain.is_installed(self.cfg.get("brain", "3b")):
+        if self.cfg.get("brain_enabled", True) and brain.is_installed(self.cfg.get("brain", "3b")):
             threading.Thread(target=lambda: self.brain.ready_for(self.cfg), daemon=True).start()
         size = self.cfg.get("asr", "small")
         if size != "off" and asr.is_installed(size):  # carrega já, para o 1º pedido não demorar
@@ -689,7 +698,7 @@ class MainWindow(QMainWindow):
 
     def _on_status(self, s):
         prev, self.state = getattr(self, "state", None), s
-        if s in ("awaiting", "thinking") and self.cfg.get("brain", "3b") != "off":
+        if s in ("awaiting", "thinking") and self.cfg.get("brain_enabled", True):
             brain.prefetch()
         if s.startswith("error:"):
             self.orb.set_state("off")
@@ -743,6 +752,12 @@ class MainWindow(QMainWindow):
             self._on_command(t)
 
     def _on_command(self, text):
+        words = set(matcher.normalize(text))
+        if words & {"cerebro", "inteligencia"}:
+            if words & {"desliga", "desligar", "desative", "desativa", "desativar", "pausa"}:
+                return self._set_brain(False, speak=True)
+            if words & {"liga", "ligar", "ative", "ativa", "ativar", "religa", "volta"}:
+                return self._set_brain(True, speak=True)
         # nomes em inglês ditos em português ("néti fliques") viram o nome certo ("netflix")
         canon, found = brands.canonicalize(text)
         if found:
@@ -789,7 +804,7 @@ class MainWindow(QMainWindow):
     def _think(self, text):
         """Roda numa thread: pergunta ao cérebro de IA local; sem ele, diz que não entendeu."""
         try:
-            ready = self.cfg.get("brain", "3b") != "off" and self.brain.ready_for(self.cfg)
+            ready = self.cfg.get("brain_enabled", True) and self.brain.ready_for(self.cfg)
         except Exception as e:
             ready = False
             self.bridge.log.emit("?", f"Cérebro de IA indisponível: {e}")
@@ -852,7 +867,7 @@ class MainWindow(QMainWindow):
             wake_word=wake,
             wake_aliases=[a.strip() for a in self.aliases.text().split(",") if a.strip()],
             greeting=self.greeting.text().strip(), asr=self.asr_box.currentData(),
-            brain=self.brain_box.currentData(),
+            brain=self.brain_box.currentData() or "3b",
             mic_device=self.mic.currentData(), voice=self.voice.currentData(),
             speak_replies=self.speak.isChecked(), precise_mode=self.precise.isChecked(),
             browser=self.browser.currentData(), start_with_windows=self.autostart.isChecked())
@@ -862,15 +877,51 @@ class MainWindow(QMainWindow):
         except OSError as e:
             QMessageBox.warning(self, "Aviso", f"Não consegui ajustar o início automático: {e}")
         self._save()
+        self._set_brain(self.cfg.get("brain_enabled", True), quiet=True)  # aplica troca de tamanho na hora
         if getattr(self, "state", "") in ("listening", "paused", "awaiting"):
             self._on_status(self.state)
         self.tray.showMessage(config.APP_NAME, "Configurações salvas.", self.icon, 2000)
 
+    def _set_brain(self, on, speak=False, quiet=False):
+        """Liga/desliga o cérebro de IA na hora. Desligado, o motor fecha e a memória volta para o Windows."""
+        size = self.cfg.get("brain", "3b")
+        if on and not brain.is_installed(size):
+            msg = "O cérebro de IA ainda não foi baixado. Baixe em Configurações."
+            self._go(2)
+            self._restore()
+            on = False
+        else:
+            msg = ("Cérebro de IA ligado." if on else
+                   "Cérebro de IA desligado. A memória foi liberada.")
+        changed = self.cfg.get("brain_enabled", True) != on
+        self.cfg["brain_enabled"] = on
+        config.save(self.cfg)
+        if on:
+            threading.Thread(target=lambda: self.brain.ready_for(self.cfg), daemon=True).start()
+        else:
+            self.brain.stop()
+        self._refresh_brain_toggle()
+        if quiet and not changed:
+            return
+        self._log("🧠", msg) if (speak or not quiet) else None
+        if speak and self.cfg.get("speak_replies"):
+            self.speaker.say(msg)
+
+    def _refresh_brain_toggle(self):
+        on = self.cfg.get("brain_enabled", True)
+        if hasattr(self, "brain_toggle"):
+            self.brain_toggle.setText("🧠  Cérebro de IA: ligado  (usa ~2 GB)" if on else
+                                      "🧠  Cérebro de IA: desligado  (memória livre)")
+        if hasattr(self, "tray_brain"):
+            self.tray_brain.setChecked(on)
+        if hasattr(self, "brain_label"):
+            self._refresh_brain_label()
+
     def _refresh_brain_label(self):
         size = self.brain_box.currentData()
-        if size == "off":
-            self.brain_label.setText("Desligado: pedidos fora dos comandos recebem “não entendi”.")
-            self.brain_btn.hide()
+        if not self.cfg.get("brain_enabled", True):
+            self.brain_label.setText("Desligado agora (pela tela Início, pela bandeja ou dizendo “liga o cérebro”).")
+            self.brain_btn.setVisible(not brain.is_installed(size))
         elif brain.is_installed(size):
             self.brain_label.setText("Instalado e pronto.")
             self.brain_btn.hide()
@@ -897,8 +948,7 @@ class MainWindow(QMainWindow):
         self._refresh_brain_label()
         if brain.is_installed(self.brain_box.currentData()):
             self.cfg["brain"] = self.brain_box.currentData()
-            config.save(self.cfg)
-            threading.Thread(target=lambda: self.brain.ready_for(self.cfg), daemon=True).start()
+            self._set_brain(True)
 
     def _refresh_asr_label(self):
         size = self.asr_box.currentData()

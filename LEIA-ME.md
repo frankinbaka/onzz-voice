@@ -31,7 +31,8 @@ Quando nenhum comando serve, a pergunta vai para uma IA local (Qwen 2.5 3B ou 1.
 um retrato do PC na hora (uso, processos, discos, temperaturas, programas abertos) e responde ou executa
 uma ação (abrir, pesquisar, fechar, anotar, volume/bloquear). Usa a placa de vídeo se houver; senão, o processador.
 Por segurança, uma ação só roda se o pedido tiver uma palavra que combine com ela (ex.: "fecha").
-Baixe em Configurações > Cérebro de IA. Para compilar, coloque o llama.cpp oficial (win-vulkan-x64) em engine/.
+Liga/desliga na hora pelo botão da tela Início, pelo menu da bandeja ou dizendo "desliga o cérebro" /
+"liga o cérebro": desligado, o motor fecha e libera ~2 GB de memória. Baixe em Configurações > Cérebro de IA. Para compilar, coloque o llama.cpp oficial (win-vulkan-x64) em engine/.
 
 ## Dicas
 - Palavras estrangeiras (Netflix, Chrome, Afterburner, CapCut) o modelo pode escrever diferente. No editor do
