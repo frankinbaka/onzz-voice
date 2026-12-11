@@ -120,6 +120,7 @@ DEFAULT_CONFIG = {
     "speak_replies": True,
     "greeting": "Oi, como posso ajudar?",
     "asr": "small",
+    "brain": "3b",
     "precise_mode": False,
     "browser": "chrome",
     "start_with_windows": False,

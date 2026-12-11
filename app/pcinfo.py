@@ -22,7 +22,7 @@ FRIENDLY = {
     "onzzvoice": "ONZZ Voice", "python": "Python", "pythonw": "Python", "slack": "Slack",
     "whatsapp": "WhatsApp", "telegram": "Telegram", "vlc": "VLC", "wallpaper64": "Wallpaper Engine",
     "wallpaper32": "Wallpaper Engine", "lghub": "Logitech G HUB", "lghub_agent": "Logitech G HUB",
-    "riotclientservices": "Riot Client", "epicgameslauncher": "Epic Games", "mbamservice": "Malwarebytes",
+    "riotclientservices": "Riot Client", "epicgameslauncher": "Epic Games", "llama-server": "Cérebro de IA do ONZZ Voice", "mbamservice": "Malwarebytes",
     "mbam": "Malwarebytes", "nvidia overlay": "NVIDIA", "opera_gx": "Opera GX",
 }
 

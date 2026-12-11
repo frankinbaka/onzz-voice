@@ -26,6 +26,13 @@ O nome do assistente é ouvido pelo Vosk (leve, sempre ligado). O pedido é tran
 que entende nomes em inglês. Baixe em Configurações > Precisão dos pedidos (small ~460 MB, ou base ~140 MB).
 Medição com 206 áudios de teste "abrir <marca>": Vosk 41%, Whisper base 65% (0,75 s), Whisper small 82% (2,3 s).
 
+## Cérebro de IA (grátis, offline)
+Quando nenhum comando serve, a pergunta vai para uma IA local (Qwen 2.5 3B ou 1.5B, via llama.cpp) que recebe
+um retrato do PC na hora (uso, processos, discos, temperaturas, programas abertos) e responde ou executa
+uma ação (abrir, pesquisar, fechar, anotar, volume/bloquear). Usa a placa de vídeo se houver; senão, o processador.
+Por segurança, uma ação só roda se o pedido tiver uma palavra que combine com ela (ex.: "fecha").
+Baixe em Configurações > Cérebro de IA. Para compilar, coloque o llama.cpp oficial (win-vulkan-x64) em engine/.
+
 ## Dicas
 - Palavras estrangeiras (Netflix, Chrome, Afterburner, CapCut) o modelo pode escrever diferente. No editor do
   comando, use **🎤 Gravar frase**: você fala e ele guarda do jeito que entendeu.
