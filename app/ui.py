@@ -1,0 +1,789 @@
+﻿"""Telas do ONZZ Voice."""
+import copy
+import ctypes
+import datetime
+import os
+import threading
+import urllib.request
+import uuid
+import zipfile
+
+from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtGui import QAction, QIcon
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow,
+                               QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                               QScrollArea, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
+
+from . import actions, config, matcher
+from .listener import Listener
+from .tts import Speaker
+from .widgets import QSS, Background, GradientLabel, Orb
+
+
+def btn(text, kind="primary", slot=None):
+    b = QPushButton(text)
+    b.setObjectName(kind)
+    b.setCursor(Qt.PointingHandCursor)
+    if slot:
+        b.clicked.connect(slot)
+    return b
+
+
+def label(text, kind=None, wrap=False):
+    l = QLabel(text)
+    if kind:
+        l.setObjectName(kind)
+    l.setWordWrap(wrap)
+    return l
+
+
+def card():
+    f = QFrame()
+    f.setObjectName("card")
+    return f
+
+
+def dark_titlebar(widget):
+    try:
+        v = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(int(widget.winId()), 20, ctypes.byref(v), 4)
+    except Exception:
+        pass
+
+
+class Bridge(QObject):
+    status = Signal(str)
+    partial = Signal(str)
+    heard = Signal(str)
+    command = Signal(str)
+    level = Signal(float)
+    log = Signal(str, str)
+    wake_captured = Signal(str)
+
+
+# ---------------------------------------------------------------- download do modelo
+class ModelDownloader(QThread):
+    progress = Signal(int)
+    finished_ok = Signal(str)
+    failed = Signal(str)
+
+    def run(self):
+        os.makedirs(config.MODELS_DIR, exist_ok=True)
+        zpath = os.path.join(config.MODELS_DIR, config.MODEL_NAME + ".zip")
+        try:
+            with urllib.request.urlopen(config.MODEL_URL, timeout=30) as r, open(zpath, "wb") as f:
+                total = int(r.headers.get("Content-Length", 0)) or 1
+                done = 0
+                while chunk := r.read(256 * 1024):
+                    f.write(chunk)
+                    done += len(chunk)
+                    self.progress.emit(int(done * 100 / total))
+            with zipfile.ZipFile(zpath) as z:
+                z.extractall(config.MODELS_DIR)
+            os.remove(zpath)
+            self.finished_ok.emit(os.path.join(config.MODELS_DIR, config.MODEL_NAME))
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+# ---------------------------------------------------------------- editor de comando
+class CommandEditor(QDialog):
+    captured = Signal(str)
+
+    def __init__(self, cmd, cfg, parent=None):
+        super().__init__(parent)
+        self.cfg = cfg
+        self.captured.connect(self._on_captured)
+        self.setWindowTitle("Comando")
+        self.setMinimumWidth(620)
+        self.cmd = copy.deepcopy(cmd) if cmd else {"id": uuid.uuid4().hex[:8], "name": "", "phrases": [],
+                                                   "actions": [{"type": "url", "value": ""}],
+                                                   "reply": "", "enabled": True}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 24, 28, 24)
+        lay.setSpacing(10)
+        lay.addWidget(GradientLabel("Comando", 26))
+        lay.addWidget(label("NOME", "label"))
+        self.name = QLineEdit(self.cmd["name"])
+        self.name.setPlaceholderText("Ex.: Netflix no Chrome")
+        lay.addWidget(self.name)
+        ph_row = QHBoxLayout()
+        ph_row.addWidget(label("FRASES QUE ATIVAM (UMA POR LINHA)", "label"))
+        ph_row.addStretch()
+        self.rec_btn = btn("🎤 Gravar frase", "ghost", self._record)
+        self.rec_btn.setToolTip("Fale o comando: o app guarda do jeito que o reconhecimento entende. "
+                                "Use para nomes como Netflix, Chrome e Afterburner.")
+        ph_row.addWidget(self.rec_btn)
+        lay.addLayout(ph_row)
+        self.phrases = QPlainTextEdit("\n".join(self.cmd["phrases"]))
+        self.phrases.setPlaceholderText("abrir netflix\nabre a netflix\nnetflix")
+        self.phrases.setFixedHeight(100)
+        lay.addWidget(self.phrases)
+        lay.addWidget(label("RESPOSTA FALADA (OPCIONAL)", "label"))
+        self.reply = QLineEdit(self.cmd.get("reply", ""))
+        self.reply.setPlaceholderText("Ex.: Abrindo a Netflix")
+        lay.addWidget(self.reply)
+        lay.addWidget(label("O QUE ELE FAZ (EM ORDEM)", "label"))
+        self.rows_box = QVBoxLayout()
+        lay.addLayout(self.rows_box)
+        self.rows = []
+        for a in self.cmd["actions"]:
+            self._add_row(a)
+        lay.addWidget(btn("+ Adicionar ação", "ghost", lambda: self._add_row({"type": "url", "value": ""})),
+                      0, Qt.AlignLeft)
+        lay.addStretch()
+        bottom = QHBoxLayout()
+        bottom.addWidget(btn("Testar agora", "ghost", self._test))
+        bottom.addStretch()
+        bottom.addWidget(btn("Cancelar", "ghost", self.reject))
+        bottom.addWidget(btn("Salvar", "primary", self._save))
+        lay.addLayout(bottom)
+
+    def showEvent(self, e):
+        dark_titlebar(self)
+        super().showEvent(e)
+
+    def _record(self):
+        lst = self.parent().listener
+        if not (lst._thread and lst._thread.is_alive()):
+            QMessageBox.information(self, "Microfone", "O reconhecimento de voz ainda não está ativo. "
+                                    "Baixe o modelo de voz na tela Início.")
+            return
+        self.rec_btn.setText("Fale agora…")
+        self.rec_btn.setEnabled(False)
+        lst.capture(self.captured.emit)
+
+    def _on_captured(self, text):
+        self.rec_btn.setText("🎤 Gravar frase")
+        self.rec_btn.setEnabled(True)
+        cur = self.phrases.toPlainText().rstrip()
+        self.phrases.setPlainText((cur + "\n" if cur else "") + text)
+
+    def reject(self):
+        self.parent().listener.cancel_capture()
+        super().reject()
+
+    def _add_row(self, a):
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        kind = QComboBox()
+        for k, v in actions.ACTION_TYPES.items():
+            kind.addItem(v, k)
+        kind.setCurrentIndex(max(0, kind.findData(a.get("type"))))
+        value = QLineEdit(a.get("value", ""))
+        system = QComboBox()
+        for k, v in actions.SYSTEM_ACTIONS.items():
+            system.addItem(v, k)
+        if a.get("type") == "system":
+            system.setCurrentIndex(max(0, system.findData(a.get("value"))))
+        notec = QComboBox()
+        for k, v in actions.NOTE_TARGETS.items():
+            notec.addItem(v, k)
+        if a.get("type") == "note":
+            notec.setCurrentIndex(max(0, notec.findData(a.get("value"))))
+        browse = btn("...", "ghost")
+        browse.setFixedWidth(44)
+        remove = btn("✕", "danger")
+        remove.setFixedWidth(44)
+        h.addWidget(kind, 2)
+        h.addWidget(value, 5)
+        h.addWidget(system, 5)
+        h.addWidget(notec, 5)
+        h.addWidget(browse)
+        h.addWidget(remove)
+        row = {"w": w, "kind": kind, "value": value, "system": system, "note": notec}
+
+        def refresh():
+            t = kind.currentData()
+            value.setVisible(t not in ("system", "note"))
+            system.setVisible(t == "system")
+            notec.setVisible(t == "note")
+            browse.setVisible(t in ("program", "folder"))
+            value.setPlaceholderText({"url": "https://www.netflix.com", "program": "Caminho do .exe",
+                                      "folder": "Caminho da pasta"}.get(t, ""))
+
+        def pick():
+            if kind.currentData() == "program":
+                p, _ = QFileDialog.getOpenFileName(self, "Escolha o programa", "C:/Program Files",
+                                                   "Programas (*.exe *.lnk *.bat);;Todos (*.*)")
+            else:
+                p = QFileDialog.getExistingDirectory(self, "Escolha a pasta")
+            if p:
+                value.setText(os.path.normpath(p))
+
+        def drop():
+            self.rows.remove(row)
+            w.deleteLater()
+
+        kind.currentIndexChanged.connect(refresh)
+        browse.clicked.connect(pick)
+        remove.clicked.connect(drop)
+        refresh()
+        self.rows.append(row)
+        self.rows_box.addWidget(w)
+
+    def _collect(self):
+        acts = []
+        for r in self.rows:
+            t = r["kind"].currentData()
+            v = {"system": r["system"].currentData(), "note": r["note"].currentData()}.get(t) \
+                or r["value"].text().strip()
+            if v:
+                acts.append({"type": t, "value": v})
+        self.cmd.update(name=self.name.text().strip(), reply=self.reply.text().strip(), actions=acts,
+                        phrases=[p.strip() for p in self.phrases.toPlainText().splitlines() if p.strip()])
+        return self.cmd
+
+    def _test(self):
+        cmd = self._collect()
+        threading.Thread(target=lambda: self.parent().speaker.say(actions.run_command(cmd, self.cfg, "anota teste do ONZZ Voice")),
+                         daemon=True).start()
+
+    def _save(self):
+        cmd = self._collect()
+        if not cmd["name"] or not cmd["phrases"] or not cmd["actions"]:
+            QMessageBox.warning(self, "Faltou algo", "Preencha o nome, pelo menos uma frase e uma ação.")
+            return
+        self.accept()
+
+
+# ---------------------------------------------------------------- janela principal
+class MainWindow(QMainWindow):
+    STATUS_TEXT = {
+        "listening": ("Ouvindo", "Diga “{w}” e o comando"),
+        "awaiting": ("Pode falar", "Estou ouvindo o seu comando…"),
+        "paused": ("Pausado", "Clique em Ativar para voltar a ouvir"),
+        "loading": ("Carregando", "Preparando o reconhecimento de voz…"),
+        "nomodel": ("Falta o modelo de voz", "Baixe o pacote de voz em português (cerca de 31 MB, uma vez só)"),
+    }
+
+    def __init__(self, start_hidden=False):
+        super().__init__()
+        self.cfg = config.load()
+        self.speaker = Speaker()
+        self.speaker.voice_name = self.cfg.get("voice", "")
+        self.bridge = Bridge()
+        b = self.bridge
+        self.listener = Listener(self.speaker, status=b.status.emit, partial=b.partial.emit,
+                                 heard=b.heard.emit, command=b.command.emit, level=b.level.emit)
+        b.status.connect(self._on_status)
+        b.partial.connect(lambda t: self.live.setText(t))
+        b.heard.connect(lambda t: self.live.setText(t))
+        b.command.connect(self._on_command)
+        b.log.connect(self._log)
+        b.wake_captured.connect(self._on_wake_captured)
+
+        self.icon = QIcon(config.resource_path("assets", "icon.ico"))
+        self.setWindowIcon(self.icon)
+        self.setWindowTitle(config.APP_NAME)
+        self.resize(1080, 720)
+        self.setMinimumSize(920, 620)
+        self.setStyleSheet(QSS)
+
+        root = Background()
+        self.setCentralWidget(root)
+        h = QHBoxLayout(root)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        h.addWidget(self._sidebar())
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._home_page())
+        self.stack.addWidget(self._commands_page())
+        self.stack.addWidget(self._settings_page())
+        h.addWidget(self.stack, 1)
+        self._go(0)
+        self._tray()
+
+        self.downloader = None
+        self._start_listener()
+        if not start_hidden:
+            self.show()
+
+    # ---------- layout
+    def _sidebar(self):
+        side = QWidget()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(230)
+        v = QVBoxLayout(side)
+        v.setContentsMargins(18, 24, 18, 20)
+        v.setSpacing(6)
+        brand = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(self.icon.pixmap(40, 40))
+        brand.addWidget(logo)
+        name = QLabel(f"<span style='font-weight:800;font-size:18px'>ONZZ</span> "
+                      f"<span style='font-weight:800;font-size:18px;color:#63E6CF'>Voice</span>")
+        brand.addWidget(name)
+        brand.addStretch()
+        v.addLayout(brand)
+        v.addSpacing(26)
+        self.nav = []
+        for i, t in enumerate(["Início", "Comandos", "Configurações"]):
+            b = btn(t, "nav", lambda _=False, i=i: self._go(i))
+            b.setCheckable(True)
+            self.nav.append(b)
+            v.addWidget(b)
+        v.addStretch()
+        v.addWidget(label(f"ONZZ Labs · v{config.APP_VERSION}", "muted"))
+        return side
+
+    def _go(self, i):
+        self.stack.setCurrentIndex(i)
+        for j, b in enumerate(self.nav):
+            b.setChecked(i == j)
+
+    def _page(self, pill, title, accent):
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(40, 32, 40, 28)
+        v.setSpacing(14)
+        p = label(pill, "pill")
+        v.addWidget(p, 0, Qt.AlignLeft)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addWidget(label(title, "h1"))
+        row.addWidget(GradientLabel(accent, 34))
+        row.addStretch()
+        v.addLayout(row)
+        return page, v
+
+    def _home_page(self):
+        page, v = self._page("ASSISTENTE DE VOZ", "Você fala,", "ele faz.")
+        grid = QHBoxLayout()
+        grid.setSpacing(18)
+
+        left = card()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(24, 24, 24, 24)
+        self.orb = Orb()
+        lv.addWidget(self.orb, 1)
+        self.status_title = label("", "h2")
+        self.status_title.setAlignment(Qt.AlignCenter)
+        self.status_sub = label("", "muted", True)
+        self.status_sub.setAlignment(Qt.AlignCenter)
+        lv.addWidget(self.status_title)
+        lv.addWidget(self.status_sub)
+        self.progress = QProgressBar()
+        self.progress.hide()
+        lv.addWidget(self.progress)
+        self.main_btn = btn("Pausar", "primary", self._main_button)
+        lv.addWidget(self.main_btn)
+        grid.addWidget(left, 5)
+
+        right = QVBoxLayout()
+        right.setSpacing(18)
+        heard = card()
+        hv = QVBoxLayout(heard)
+        hv.setContentsMargins(22, 18, 22, 18)
+        hv.addWidget(label("ENTENDI", "label"))
+        self.live = label("—", "h2", True)
+        self.live.setMinimumHeight(56)
+        hv.addWidget(self.live)
+        test = QHBoxLayout()
+        self.test_input = QLineEdit()
+        self.test_input.setPlaceholderText("Ou digite um comando para testar, ex.: abrir netflix")
+        self.test_input.returnPressed.connect(self._typed_command)
+        test.addWidget(self.test_input, 1)
+        test.addWidget(btn("Enviar", "ghost", self._typed_command))
+        hv.addLayout(test)
+        right.addWidget(heard)
+
+        hist = card()
+        hl = QVBoxLayout(hist)
+        hl.setContentsMargins(22, 18, 22, 18)
+        hl.addWidget(label("ATIVIDADE", "label"))
+        self.history = QListWidget()
+        self.history.setWordWrap(True)
+        self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        hl.addWidget(self.history, 1)
+        right.addWidget(hist, 1)
+        grid.addLayout(right, 6)
+        v.addLayout(grid, 1)
+        return page
+
+    def _commands_page(self):
+        page, v = self._page("DO SEU JEITO", "Seus", "comandos.")
+        top = QHBoxLayout()
+        top.addWidget(label("Cada comando tem frases que o ativam e uma ou mais ações. "
+                            "Você não precisa falar a frase exata: ele entende parecido.", "muted", True), 1)
+        top.addWidget(btn("+ Novo comando", "primary", lambda: self._edit(None)))
+        v.addLayout(top)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        holder = QWidget()
+        holder.setStyleSheet("background: transparent;")
+        self.cmd_list = QVBoxLayout(holder)
+        self.cmd_list.setSpacing(10)
+        self.cmd_list.setContentsMargins(0, 0, 6, 0)
+        scroll.setWidget(holder)
+        v.addWidget(scroll, 1)
+        self._render_commands()
+        return page
+
+    def _render_commands(self):
+        while self.cmd_list.count():
+            it = self.cmd_list.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        for cmd in self.cfg["commands"]:
+            c = card()
+            g = QGridLayout(c)
+            g.setContentsMargins(20, 14, 16, 14)
+            g.setHorizontalSpacing(12)
+            title = label(cmd["name"], "h2")
+            title.setStyleSheet("font-size:15px")
+            g.addWidget(title, 0, 0)
+            chips = QHBoxLayout()
+            chips.setSpacing(6)
+            for ph in cmd["phrases"][:3]:
+                chips.addWidget(label(ph, "chip"))
+            if len(cmd["phrases"]) > 3:
+                chips.addWidget(label(f"+{len(cmd['phrases']) - 3}", "muted"))
+            chips.addStretch()
+            g.addLayout(chips, 1, 0)
+            g.addWidget(label(" → ".join(actions.describe_action(a) for a in cmd["actions"]), "muted", True), 2, 0)
+            on = QCheckBox("Ativo")
+            on.setChecked(cmd.get("enabled", True))
+            on.toggled.connect(lambda val, cmd=cmd: (cmd.update(enabled=val), self._save()))
+            g.addWidget(on, 0, 1, Qt.AlignRight)
+            row = QHBoxLayout()
+            row.addWidget(btn("Editar", "ghost", lambda _=False, cmd=cmd: self._edit(cmd)))
+            row.addWidget(btn("Excluir", "danger", lambda _=False, cmd=cmd: self._delete(cmd)))
+            g.addLayout(row, 1, 1, 2, 1, Qt.AlignRight | Qt.AlignBottom)
+            g.setColumnStretch(0, 1)
+            self.cmd_list.addWidget(c)
+        self.cmd_list.addStretch()
+
+    def _settings_page(self):
+        page, v = self._page("CONFIGURAÇÕES", "Ajuste", "do seu jeito.")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        holder = QWidget()
+        holder.setStyleSheet("background: transparent;")
+        col = QVBoxLayout(holder)
+        col.setSpacing(14)
+        col.setContentsMargins(0, 0, 6, 0)
+
+        def section(title):
+            c = card()
+            lay = QVBoxLayout(c)
+            lay.setContentsMargins(22, 18, 22, 18)
+            lay.setSpacing(8)
+            lay.addWidget(label(title, "label"))
+            col.addWidget(c)
+            return lay
+
+        s = section("NOME DO ASSISTENTE (PALAVRA DE ATIVAÇÃO)")
+        self.wake = QLineEdit(self.cfg["wake_word"])
+        self.wake.setPlaceholderText("Ex.: pc, jarvis, computador")
+        s.addWidget(self.wake)
+        s.addWidget(label("Outras formas como ela pode ser ouvida (separe por vírgula). "
+                          "Ajuda quando o reconhecimento escreve diferente, ex.: “pê cê”.", "muted", True))
+        self.aliases = QLineEdit(", ".join(self.cfg.get("wake_aliases", [])))
+        arow = QHBoxLayout()
+        arow.addWidget(self.aliases, 1)
+        self.wake_rec = btn("🎤 Gravar como eu falo", "ghost", self._record_wake)
+        arow.addWidget(self.wake_rec)
+        s.addLayout(arow)
+
+        s = section("MICROFONE E VOZ")
+        s.addWidget(label("Microfone", "muted"))
+        self.mic = QComboBox()
+        self.mic.addItem("Padrão do Windows", None)
+        try:
+            import sounddevice as sd
+            default_api = sd.default.hostapi if isinstance(sd.default.hostapi, int) else 0
+            for i, d in enumerate(sd.query_devices()):
+                if d["max_input_channels"] > 0 and d["hostapi"] == default_api:
+                    self.mic.addItem(d["name"], i)
+        except Exception:
+            pass
+        self.mic.setCurrentIndex(max(0, self.mic.findData(self.cfg.get("mic_device"))))
+        s.addWidget(self.mic)
+        s.addWidget(label("Voz das respostas", "muted"))
+        self.voice = QComboBox()
+        for data, name in config.VOICES:
+            self.voice.addItem(name, data)
+        self.voice.addItem("Windows · automática (funciona sem internet)", "")
+        for name in Speaker.list_voices():
+            self.voice.addItem(f"Windows · {name}", f"sapi:{name}")
+        cur = self.cfg.get("voice", "")
+        if cur and not cur.startswith(("edge:", "sapi:")):
+            cur = f"sapi:{cur}"
+        self.voice.setCurrentIndex(max(0, self.voice.findData(cur)))
+        vrow = QHBoxLayout()
+        vrow.addWidget(self.voice, 1)
+        vrow.addWidget(btn("▶ Ouvir", "ghost", self._preview_voice))
+        s.addLayout(vrow)
+        s.addWidget(label("As vozes de IA precisam de internet. Sem internet, ele responde com a voz do Windows.",
+                          "muted", True))
+        self.speak = QCheckBox("Responder falando")
+        self.speak.setChecked(self.cfg.get("speak_replies", True))
+        s.addWidget(self.speak)
+        self.precise = QCheckBox("Modo preciso: só reconhece palavras dos seus comandos (mais exato, mas ignora palavras que o modelo não conhece)")
+        self.precise.setChecked(self.cfg.get("precise_mode", False))
+        s.addWidget(self.precise)
+
+        s = section("NAVEGADOR E SISTEMA")
+        self.browser = QComboBox()
+        self.browser.addItem("Google Chrome", "chrome")
+        self.browser.addItem("Navegador padrão do Windows", "default")
+        self.browser.setCurrentIndex(max(0, self.browser.findData(self.cfg.get("browser", "chrome"))))
+        s.addWidget(self.browser)
+        self.autostart = QCheckBox("Iniciar junto com o Windows (fica na bandeja, perto do relógio)")
+        self.autostart.setChecked(self.cfg.get("start_with_windows", False))
+        s.addWidget(self.autostart)
+
+        s = section("MODELO DE VOZ")
+        self.model_label = label("", "muted", True)
+        s.addWidget(self.model_label)
+        mrow = QHBoxLayout()
+        mrow.addWidget(btn("Baixar modelo em português", "ghost", self._download_model))
+        mrow.addWidget(btn("Usar outra pasta de modelo…", "ghost", self._pick_model))
+        mrow.addStretch()
+        s.addLayout(mrow)
+        self._refresh_model_label()
+
+        col.addStretch()
+        scroll.setWidget(holder)
+        v.addWidget(scroll, 1)
+        save_row = QHBoxLayout()
+        save_row.addStretch()
+        save_row.addWidget(btn("Salvar configurações", "primary", self._save_settings))
+        v.addLayout(save_row)
+        return page
+
+    def _preview_voice(self):
+        self.speaker.voice_name = self.voice.currentData()
+        self.speaker.say(f"Oi! Eu sou o seu assistente. É só dizer {self.wake.text().strip() or 'pc'} e o comando.")
+
+    def _record_wake(self):
+        if not (self.listener._thread and self.listener._thread.is_alive()):
+            QMessageBox.information(self, "Microfone", "Baixe o modelo de voz na tela Início primeiro.")
+            return
+        self.wake_rec.setText("Diga só a palavra…")
+        self.wake_rec.setEnabled(False)
+        self.listener.capture(self.bridge.wake_captured.emit)
+
+    def _on_wake_captured(self, text):
+        self.wake_rec.setText("🎤 Gravar como eu falo")
+        self.wake_rec.setEnabled(True)
+        cur = [a.strip() for a in self.aliases.text().split(",") if a.strip()]
+        if text not in cur:
+            cur.append(text)
+        self.aliases.setText(", ".join(cur))
+        self.tray.showMessage(config.APP_NAME, f"Ouvi “{text}”. Clique em Salvar configurações.", self.icon, 3000)
+
+    # ---------- bandeja
+    def _tray(self):
+        self.tray = QSystemTrayIcon(self.icon, self)
+        self.tray.setToolTip(config.APP_NAME)
+        m = QMenu()
+        m.setStyleSheet(QSS + "QMenu{background:#0F1D3D;border:1px solid #1D3566;padding:6px}"
+                              "QMenu::item{padding:6px 18px;border-radius:6px}"
+                              "QMenu::item:selected{background:#173a6b}")
+        m.addAction(QAction("Abrir", self, triggered=self._restore))
+        self.tray_pause = QAction("Pausar", self, triggered=self._toggle_pause)
+        m.addAction(self.tray_pause)
+        m.addSeparator()
+        m.addAction(QAction("Sair", self, triggered=self._quit))
+        self.tray.setContextMenu(m)
+        self.tray.activated.connect(lambda r: self._restore() if r == QSystemTrayIcon.Trigger else None)
+        self.tray.show()
+        self._tray_hint_shown = False
+
+    def _restore(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def closeEvent(self, e):
+        e.ignore()
+        self.hide()
+        if not self._tray_hint_shown:
+            self.tray.showMessage(config.APP_NAME, "Continuo ouvindo aqui na bandeja. "
+                                  "Clique com o botão direito para sair.", self.icon, 4000)
+            self._tray_hint_shown = True
+
+    def _quit(self):
+        self.listener.stop()
+        self.tray.hide()
+        from PySide6.QtWidgets import QApplication
+        QApplication.quit()
+
+    def showEvent(self, e):
+        dark_titlebar(self)
+        super().showEvent(e)
+
+    # ---------- voz
+    def _start_listener(self):
+        path = config.model_dir(self.cfg)
+        if not path:
+            self._on_status("nomodel")
+            return
+        self.listener.start(self.cfg, path)
+
+    def _on_status(self, s):
+        self.state = s
+        if s.startswith("error:"):
+            self.orb.set_state("off")
+            self.status_title.setText("Ops")
+            self.status_sub.setText(s[6:])
+            self.main_btn.setText("Tentar de novo")
+            return
+        if s == "awaiting":  # bipe curto: "pode falar"
+            import winsound
+            threading.Thread(target=lambda: winsound.Beep(880, 120), daemon=True).start()
+        self.orb.set_state("off" if s == "nomodel" else s)
+        t, sub = self.STATUS_TEXT.get(s, (s, ""))
+        self.status_title.setText(t)
+        self.status_sub.setText(sub.format(w=self.cfg["wake_word"].upper()))
+        self.main_btn.setText({"nomodel": "Baixar modelo de voz", "paused": "Ativar"}.get(s, "Pausar"))
+        self.main_btn.setEnabled(s != "loading")
+        self.tray_pause.setText("Ativar" if s == "paused" else "Pausar")
+
+    def _main_button(self):
+        s = getattr(self, "state", "")
+        if s == "nomodel":
+            self._download_model()
+        elif s.startswith("error:"):
+            self._start_listener()
+        else:
+            self._toggle_pause()
+
+    def _toggle_pause(self):
+        self.listener.paused = not self.listener.paused
+        self._on_status("paused" if self.listener.paused else "listening")
+
+    def _typed_command(self):
+        t = self.test_input.text().strip()
+        if t:
+            self.test_input.clear()
+            self.live.setText(t)
+            self._on_command(t)
+
+    def _on_command(self, text):
+        # num ditado ("anota comprar pão") só a parte até "anota" escolhe o comando
+        words = text.split()
+        cut = next((i for i, w in enumerate(words) if w.lower() in actions.DICTATION_WORDS), None)
+        key = " ".join(words[:cut + 1]) if cut is not None else text
+        cmd, _ = matcher.find_command(key, self.cfg["commands"])
+        if not cmd:
+            self._log("?", f"Não entendi: “{text}”")
+            if self.cfg.get("speak_replies"):
+                self.speaker.say("Não entendi")
+            return
+        self._log("▶", f"{cmd['name']}  ·  “{text}”")
+
+        def work():
+            msg = actions.run_command(cmd, self.cfg, text)
+            if msg and msg != cmd.get("reply"):
+                self.bridge.log.emit("💬", msg)
+            if msg and self.cfg.get("speak_replies"):
+                self.speaker.say(msg)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _notify(self, text):
+        if not self.isVisible():  # na bandeja: mostra a resposta escrita também
+            self.tray.showMessage(config.APP_NAME, text, self.icon, 5000)
+
+    def _log(self, icon, text):
+        if icon in ("💬", "?"):
+            self._notify(text)
+        self.history.insertItem(0, f"{datetime.datetime.now():%H:%M}   {icon}  {text}")
+        while self.history.count() > 200:
+            self.history.takeItem(self.history.count() - 1)
+
+    # ---------- comandos
+    def _edit(self, cmd):
+        dlg = CommandEditor(cmd, self.cfg, self)
+        dlg.setStyleSheet(QSS)
+        if dlg.exec():
+            new = dlg.cmd
+            idx = next((i for i, c in enumerate(self.cfg["commands"]) if c["id"] == new["id"]), None)
+            if idx is None:
+                self.cfg["commands"].append(new)
+            else:
+                self.cfg["commands"][idx] = new
+            self._save()
+            self._render_commands()
+
+    def _delete(self, cmd):
+        if QMessageBox.question(self, "Excluir", f"Excluir o comando “{cmd['name']}”?") == QMessageBox.Yes:
+            self.cfg["commands"] = [c for c in self.cfg["commands"] if c["id"] != cmd["id"]]
+            self._save()
+            self._render_commands()
+
+    def _save(self):
+        config.save(self.cfg)
+        if config.model_dir(self.cfg):
+            self.listener.start(self.cfg, config.model_dir(self.cfg))  # recarrega o vocabulário
+
+    # ---------- configurações
+    def _save_settings(self):
+        wake = self.wake.text().strip() or "pc"
+        self.cfg.update(
+            wake_word=wake,
+            wake_aliases=[a.strip() for a in self.aliases.text().split(",") if a.strip()],
+            mic_device=self.mic.currentData(), voice=self.voice.currentData(),
+            speak_replies=self.speak.isChecked(), precise_mode=self.precise.isChecked(),
+            browser=self.browser.currentData(), start_with_windows=self.autostart.isChecked())
+        self.speaker.voice_name = self.cfg["voice"]
+        try:
+            config.set_autostart(self.cfg["start_with_windows"])
+        except OSError as e:
+            QMessageBox.warning(self, "Aviso", f"Não consegui ajustar o início automático: {e}")
+        self._save()
+        if getattr(self, "state", "") in ("listening", "paused", "awaiting"):
+            self._on_status(self.state)
+        self.tray.showMessage(config.APP_NAME, "Configurações salvas.", self.icon, 2000)
+
+    def _refresh_model_label(self):
+        p = config.model_dir(self.cfg)
+        self.model_label.setText(f"Instalado em: {p}" if p else
+                                 "Nenhum modelo instalado. O padrão é o Vosk português (31 MB), "
+                                 "que funciona sem internet depois de baixado.")
+
+    def _download_model(self):
+        if self.downloader and self.downloader.isRunning():
+            return
+        self._go(0)
+        self.progress.setValue(0)
+        self.progress.show()
+        self.main_btn.setEnabled(False)
+        self.status_title.setText("Baixando modelo de voz")
+        self.status_sub.setText("alphacephei.com · cerca de 31 MB")
+        self.downloader = ModelDownloader()
+        self.downloader.progress.connect(self.progress.setValue)
+        self.downloader.finished_ok.connect(self._model_ready)
+        self.downloader.failed.connect(self._model_failed)
+        self.downloader.start()
+
+    def _model_ready(self, path):
+        self.progress.hide()
+        self.main_btn.setEnabled(True)
+        self.cfg["model_path"] = path
+        config.save(self.cfg)
+        self._refresh_model_label()
+        self._start_listener()
+
+    def _model_failed(self, err):
+        self.progress.hide()
+        self.main_btn.setEnabled(True)
+        self._on_status("nomodel")
+        QMessageBox.warning(self, "Download falhou", f"Não consegui baixar o modelo:\n{err}")
+
+    def _pick_model(self):
+        p = QFileDialog.getExistingDirectory(self, "Pasta do modelo Vosk")
+        if p:
+            self.cfg["model_path"] = os.path.normpath(p)
+            if not config.model_dir(self.cfg):
+                QMessageBox.warning(self, "Modelo inválido", "Essa pasta não parece ser um modelo Vosk.")
+                return
+            config.save(self.cfg)
+            self._refresh_model_label()
+            self._start_listener()

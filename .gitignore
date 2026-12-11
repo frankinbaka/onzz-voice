@@ -1,0 +1,7 @@
+# instalador e builds vão nos Releases do GitHub, não no código
+dist/
+build/
+*.spec
+__pycache__/
+*.pyc
+.venv/
