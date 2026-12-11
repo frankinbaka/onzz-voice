@@ -205,7 +205,16 @@ def handle(text, cfg):
     if not target:
         return None
     if kind == "close":
-        return pcinfo.close_app(target) or f"Não encontrei nenhum programa aberto chamado {' '.join(target)}"
+        # "fecha a janela/pasta X" procura primeiro pelo título da janela; senão, primeiro pelo programa
+        clean = [t for t in target if t not in pcinfo.WINDOW_WORDS] or target
+        tries = ((lambda: pcinfo.close_window(clean), lambda: pcinfo.close_app(clean))
+                 if set(target) & pcinfo.WINDOW_WORDS else
+                 (lambda: pcinfo.close_app(clean), lambda: pcinfo.close_window(clean)))
+        for t in tries:
+            r = t()
+            if r:
+                return r
+        return f"Não encontrei nada aberto chamado {' '.join(clean)}"
 
     # abrir: pasta/tela do Windows, programa instalado ou site conhecido
     place = places.match(target)

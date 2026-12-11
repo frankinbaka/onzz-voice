@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFram
                                QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QScrollArea, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from . import actions, asr, brain, brands, config, launcher, matcher
+from . import actions, asr, brain, brands, config, launcher, matcher, optimize
 from .listener import Listener
 from .tts import Speaker
 from .widgets import QSS, Background, GradientLabel, Orb
@@ -253,6 +253,73 @@ class CommandEditor(QDialog):
 
 
 # ---------------------------------------------------------------- janela principal
+class ProfileEditor(QDialog):
+    """Perfil de otimização de um jogo."""
+
+    def __init__(self, prof, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Perfil de jogo")
+        self.setMinimumWidth(560)
+        self.prof = copy.deepcopy(prof) if prof else optimize.profile("", [])
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(8)
+
+        def field(title, value, hint=""):
+            lay.addWidget(label(title, "muted"))
+            e = QLineEdit(value)
+            e.setPlaceholderText(hint)
+            lay.addWidget(e)
+            return e
+        self.name = field("Nome do jogo", self.prof["name"], "Ex.: CS2")
+        self.aliases = field("Outros jeitos de falar (separe por vírgula)", ", ".join(self.prof.get("aliases", [])),
+                             "Ex.: counter strike, cs")
+        lay.addWidget(label("Abrir o jogo (deixe vazio para não abrir): nome do programa, link steam:// ou caminho",
+                            "muted", True))
+        row = QHBoxLayout()
+        self.launch = QLineEdit(self.prof.get("launch", ""))
+        self.launch.setPlaceholderText("Ex.: steam://rungameid/730")
+        row.addWidget(self.launch, 1)
+        row.addWidget(btn("...", "ghost", self._browse))
+        lay.addLayout(row)
+        self.process = field("Processo do jogo (para dar prioridade alta quando ele abrir)",
+                             self.prof.get("process", ""), "Ex.: cs2.exe")
+        self.close_apps = field("Programas para fechar antes de jogar (separe por vírgula)",
+                                ", ".join(self.prof.get("close", [])), "Ex.: chrome, opera, epic games")
+        self.checks = {}
+        for key, text in [("free_ram", "Liberar memória RAM"),
+                          ("power", "Energia em alto desempenho"),
+                          ("game_mode", "Ativar o Modo de Jogo do Windows"),
+                          ("priority", "Prioridade alta para o jogo"),
+                          ("brain_off", "Desligar o cérebro de IA enquanto joga (libera ~2 GB)")]:
+            c = QCheckBox(text)
+            c.setChecked(self.prof.get(key, True))
+            self.checks[key] = c
+            lay.addWidget(c)
+        bottom = QHBoxLayout()
+        bottom.addStretch()
+        bottom.addWidget(btn("Cancelar", "ghost", self.reject))
+        bottom.addWidget(btn("Salvar", "primary", self._save))
+        lay.addLayout(bottom)
+
+    def _browse(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Escolha o jogo", "", "Programas (*.exe *.lnk *.url)")
+        if f:
+            self.launch.setText(f)
+            if f.lower().endswith(".exe") and not self.process.text():
+                self.process.setText(os.path.basename(f))
+
+    def _save(self):
+        if not self.name.text().strip():
+            QMessageBox.warning(self, "Perfil", "Dê um nome ao perfil.")
+            return
+        split = lambda e: [x.strip() for x in e.text().split(",") if x.strip()]
+        self.prof.update(name=self.name.text().strip(), aliases=split(self.aliases),
+                         launch=self.launch.text().strip(), process=self.process.text().strip(),
+                         close=split(self.close_apps), **{k: c.isChecked() for k, c in self.checks.items()})
+        self.accept()
+
+
 class MainWindow(QMainWindow):
     STATUS_TEXT = {
         "listening": ("Ouvindo", "Diga “{w}” e o comando"),
@@ -272,6 +339,8 @@ class MainWindow(QMainWindow):
         b = self.bridge
         self.transcriber = asr.Transcriber()
         self.brain = brain.Brain()
+        if "game_profiles" not in self.cfg:
+            self.cfg["game_profiles"] = copy.deepcopy(optimize.DEFAULT_PROFILES)
         if self.cfg.get("brain") == "off":
             self.cfg.update(brain="3b", brain_enabled=False)
         self.listener = Listener(self.speaker, self.transcriber, status=b.status.emit, partial=b.partial.emit,
@@ -302,6 +371,7 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.addWidget(self._home_page())
         self.stack.addWidget(self._commands_page())
+        self.stack.addWidget(self._optimize_page())
         self.stack.addWidget(self._settings_page())
         h.addWidget(self.stack, 1)
         self._go(0)
@@ -331,7 +401,7 @@ class MainWindow(QMainWindow):
         v.addLayout(brand)
         v.addSpacing(26)
         self.nav = []
-        for i, t in enumerate(["Início", "Comandos", "Configurações"]):
+        for i, t in enumerate(["Início", "Comandos", "Otimizar", "Configurações"]):
             b = btn(t, "nav", lambda _=False, i=i: self._go(i))
             b.setCheckable(True)
             self.nav.append(b)
@@ -471,6 +541,116 @@ class MainWindow(QMainWindow):
             g.setColumnStretch(0, 1)
             self.cmd_list.addWidget(c)
         self.cmd_list.addStretch()
+
+    def _optimize_page(self):
+        page, v = self._page("OTIMIZAR", "Modo", "jogo.")
+        v.addWidget(label("Diga, por exemplo: “otimizar o computador para jogar CS2”, “limpa a memória”, "
+                          "“o que tem de lixo no PC?”, “limpa os temporários”, “limpa a lixeira” e, depois de "
+                          "jogar, “terminei de jogar”.", "muted", True))
+        quick = QHBoxLayout()
+        quick.setSpacing(8)
+        for text, kind in [("Liberar memória", "ram"), ("Ver lixo", "scan"), ("Limpar temporários", "clean"),
+                           ("Esvaziar lixeira", "recycle"), ("Voltar ao normal", "normal")]:
+            quick.addWidget(btn(text, "ghost", lambda _=False, k=kind: self._run_opt(k, None, ask=True)))
+        quick.addStretch()
+        v.addLayout(quick)
+        top = QHBoxLayout()
+        top.addWidget(label("PERFIS DE JOGOS", "label"), 1)
+        top.addWidget(btn("+ Novo perfil", "primary", lambda: self._edit_profile(None)))
+        v.addLayout(top)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        holder = QWidget()
+        holder.setObjectName("profholder")
+        holder.setStyleSheet("#profholder { background: transparent; }")
+        self.prof_list = QVBoxLayout(holder)
+        self.prof_list.setSpacing(10)
+        self.prof_list.setContentsMargins(0, 0, 6, 0)
+        scroll.setWidget(holder)
+        v.addWidget(scroll, 1)
+        self._render_profiles()
+        return page
+
+    def _render_profiles(self):
+        while self.prof_list.count():
+            it = self.prof_list.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        for prof in self.cfg["game_profiles"]:
+            c = card()
+            g = QGridLayout(c)
+            g.setContentsMargins(20, 14, 16, 14)
+            title = label(prof["name"], "h2")
+            title.setStyleSheet("font-size:15px")
+            g.addWidget(title, 0, 0)
+            what = [t for k, t in [("free_ram", "libera memória"), ("power", "alto desempenho"),
+                                   ("game_mode", "Modo de Jogo"), ("priority", "prioridade alta"),
+                                   ("brain_off", "desliga a IA")] if prof.get(k)]
+            if prof.get("close"):
+                what.insert(0, "fecha " + ", ".join(prof["close"]))
+            if prof.get("launch"):
+                what.append("abre o jogo")
+            g.addWidget(label(" · ".join(what) or "nada marcado", "muted", True), 1, 0)
+            row = QHBoxLayout()
+            row.addWidget(btn("▶ Otimizar agora", "primary",
+                              lambda _=False, p=prof: self._run_opt("profile", p)))
+            row.addWidget(btn("Editar", "ghost", lambda _=False, p=prof: self._edit_profile(p)))
+            row.addWidget(btn("Excluir", "danger", lambda _=False, p=prof: self._delete_profile(p)))
+            g.addLayout(row, 0, 1, 2, 1, Qt.AlignRight | Qt.AlignVCenter)
+            g.setColumnStretch(0, 1)
+            self.prof_list.addWidget(c)
+        self.prof_list.addStretch()
+
+    def _edit_profile(self, prof):
+        dlg = ProfileEditor(prof, self)
+        dlg.setStyleSheet(QSS)
+        if dlg.exec():
+            new = dlg.prof
+            idx = next((i for i, p in enumerate(self.cfg["game_profiles"]) if p["id"] == new["id"]), None)
+            if idx is None:
+                self.cfg["game_profiles"].append(new)
+            else:
+                self.cfg["game_profiles"][idx] = new
+            config.save(self.cfg)
+            self._render_profiles()
+
+    def _delete_profile(self, prof):
+        if QMessageBox.question(self, "Excluir", f"Excluir o perfil “{prof['name']}”?") == QMessageBox.Yes:
+            self.cfg["game_profiles"] = [p for p in self.cfg["game_profiles"] if p["id"] != prof["id"]]
+            config.save(self.cfg)
+            self._render_profiles()
+
+    def _run_opt(self, kind, prof, ask=False):
+        """Otimização/limpeza. A parte de tela (cérebro de IA) roda aqui; o resto numa thread."""
+        if kind == "recycle" and ask:
+            n, size = optimize.recycle_info()
+            if n <= 0:
+                return self._log("💬", "A lixeira já está vazia.")
+            if QMessageBox.question(self, "Esvaziar lixeira", f"Apagar para sempre {n} itens da lixeira "
+                                    f"({size / 1024 ** 2:.0f} MB)? Isso não pode ser desfeito.") != QMessageBox.Yes:
+                return
+        restore = self.cfg.setdefault("opt_restore", {})
+        if kind == "profile" and prof.get("brain_off") and self.cfg.get("brain_enabled", True):
+            restore["brain"] = True
+            self._set_brain(False, quiet=True)
+        if kind == "normal" and restore.get("brain"):
+            self._set_brain(True, quiet=True)
+        busy = {"profile": f"Otimizando para o {prof['name']}…" if prof else "", "optimize": "Otimizando o PC…",
+                "scan": "Procurando lixo no PC…", "clean": "Limpando…", "ram": "Liberando memória…"}.get(kind)
+        if busy:
+            self._log("⚙", busy)
+
+        def work():
+            try:
+                msg = optimize.run(kind, prof, self.cfg)
+            except Exception as e:
+                msg = f"Deu erro: {e}"
+            config.save(self.cfg)
+            self.bridge.log.emit("💬", msg)
+            if self.cfg.get("speak_replies"):
+                self.speaker.say(msg)
+        threading.Thread(target=work, daemon=True).start()
 
     def _settings_page(self):
         page, v = self._page("CONFIGURAÇÕES", "Ajuste", "do seu jeito.")
@@ -758,6 +938,10 @@ class MainWindow(QMainWindow):
                 return self._set_brain(False, speak=True)
             if words & {"liga", "ligar", "ative", "ativa", "ativar", "religa", "volta"}:
                 return self._set_brain(True, speak=True)
+        opt = optimize.route(text, self.cfg)
+        if opt:
+            self._log("▶", f"“{text}”")
+            return self._run_opt(*opt)
         # nomes em inglês ditos em português ("néti fliques") viram o nome certo ("netflix")
         canon, found = brands.canonicalize(text)
         if found:
@@ -887,7 +1071,7 @@ class MainWindow(QMainWindow):
         size = self.cfg.get("brain", "3b")
         if on and not brain.is_installed(size):
             msg = "O cérebro de IA ainda não foi baixado. Baixe em Configurações."
-            self._go(2)
+            self._go(3)
             self._restore()
             on = False
         else:

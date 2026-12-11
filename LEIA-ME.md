@@ -21,6 +21,14 @@ também aparecem como notificação.
 - Perguntas do PC: o que mais usa memória/processador, espaço nos discos, versão do Windows, placa de vídeo,
   internet e IP, tempo ligado, programas abertos e instalados.
 
+## Otimizar e limpar
+- "otimizar o computador para jogar CS2": aplica o perfil do jogo (tela Otimizar): fecha os programas escolhidos,
+  energia em alto desempenho, Modo de Jogo, libera memória, desliga o cérebro de IA, abre o jogo e dá prioridade alta.
+  "terminei de jogar" volta a energia e a IA como estavam. Sem nome de jogo: otimização geral.
+- "limpa a memória", "o que tem de lixo no PC?" / "verificar disco", "limpa os temporários" (arquivos com mais de
+  1 dia, relatórios de erro, cache de navegadores fechados), "limpa a lixeira".
+- "fecha a janela da lixeira" / "fecha a pasta downloads": fecha janelas pelo título.
+
 ## Precisão (Whisper)
 O nome do assistente é ouvido pelo Vosk (leve, sempre ligado). O pedido é transcrito pelo Whisper (offline),
 que entende nomes em inglês. Baixe em Configurações > Precisão dos pedidos (small ~460 MB, ou base ~140 MB).

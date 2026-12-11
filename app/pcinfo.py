@@ -253,3 +253,36 @@ def close_app(target_tokens):
         return f"Prefiro não fechar o {best[0]}"
     subprocess.run(["taskkill", "/IM", best[1]], capture_output=True, creationflags=NO_WINDOW)
     return f"Fechando o {best[0]}"
+
+
+WINDOW_WORDS = {"janela", "janelas", "pasta", "aba", "tela"}
+
+
+def close_window(target_tokens):
+    """Fecha uma janela pelo título (ex.: a pasta "Lixeira" ou "Downloads" do Explorador)."""
+    import win32con
+    import win32gui
+    from . import brands
+    target = [t for t in target_tokens if t not in WINDOW_WORDS]
+    if not target:
+        return None
+    tk = brands.key(target)
+    best, score = None, 0.0
+
+    def cb(h, _):
+        nonlocal best, score
+        title = win32gui.GetWindowText(h)
+        if not win32gui.IsWindowVisible(h) or not title or title in ("Program Manager", "ONZZ Voice"):
+            return
+        for part in [title, *title.split(" - ")]:
+            pt = brands.normalize(part)
+            if not pt:
+                continue
+            s = 1.0 if pt == target else brands.similarity(tk, brands.key(pt))
+            if s > score:
+                best, score = (h, part.strip()), s
+    win32gui.EnumWindows(cb, None)
+    if not best or score < 0.84:
+        return None
+    win32gui.PostMessage(best[0], win32con.WM_CLOSE, 0, 0)
+    return f"Fechando a janela {best[1]}"
