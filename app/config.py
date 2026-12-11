@@ -94,6 +94,7 @@ DEFAULT_CONFIG = {
     "mic_device": None,
     "voice": "edge:pt-BR-FranciscaNeural",
     "speak_replies": True,
+    "greeting": "Oi, como posso ajudar?",
     "precise_mode": False,
     "browser": "chrome",
     "start_with_windows": False,

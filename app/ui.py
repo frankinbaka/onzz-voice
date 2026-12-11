@@ -253,7 +253,7 @@ class CommandEditor(QDialog):
 class MainWindow(QMainWindow):
     STATUS_TEXT = {
         "listening": ("Ouvindo", "Diga “{w}” e o comando"),
-        "awaiting": ("Pode falar", "Estou ouvindo o seu comando…"),
+        "awaiting": ("Pode falar", "Estou ouvindo o seu pedido…"),
         "paused": ("Pausado", "Clique em Ativar para voltar a ouvir"),
         "loading": ("Carregando", "Preparando o reconhecimento de voz…"),
         "nomodel": ("Falta o modelo de voz", "Baixe o pacote de voz em português (cerca de 31 MB, uma vez só)"),
@@ -489,6 +489,11 @@ class MainWindow(QMainWindow):
         self.wake_rec = btn("🎤 Gravar como eu falo", "ghost", self._record_wake)
         arow.addWidget(self.wake_rec)
         s.addLayout(arow)
+        s.addWidget(label("O que ele responde quando você chama só pelo nome (deixe vazio para só um bipe)",
+                          "muted", True))
+        self.greeting = QLineEdit(self.cfg.get("greeting", ""))
+        self.greeting.setPlaceholderText("Oi, como posso ajudar?")
+        s.addWidget(self.greeting)
 
         s = section("MICROFONE E VOZ")
         s.addWidget(label("Microfone", "muted"))
@@ -628,16 +633,21 @@ class MainWindow(QMainWindow):
         self.listener.start(self.cfg, path)
 
     def _on_status(self, s):
-        self.state = s
+        prev, self.state = getattr(self, "state", None), s
         if s.startswith("error:"):
             self.orb.set_state("off")
             self.status_title.setText("Ops")
             self.status_sub.setText(s[6:])
             self.main_btn.setText("Tentar de novo")
             return
-        if s == "awaiting":  # bipe curto: "pode falar"
-            import winsound
-            threading.Thread(target=lambda: winsound.Beep(880, 120), daemon=True).start()
+        if s == "awaiting" and prev != "awaiting":  # chamado só pelo nome: responde e espera o pedido
+            greet = self.cfg.get("greeting", "").strip()
+            if greet and self.cfg.get("speak_replies", True):
+                self.speaker.say(greet)
+                self._notify(greet)
+            else:
+                import winsound
+                threading.Thread(target=lambda: winsound.Beep(880, 120), daemon=True).start()
         self.orb.set_state("off" if s == "nomodel" else s)
         t, sub = self.STATUS_TEXT.get(s, (s, ""))
         self.status_title.setText(t)
@@ -738,6 +748,7 @@ class MainWindow(QMainWindow):
         self.cfg.update(
             wake_word=wake,
             wake_aliases=[a.strip() for a in self.aliases.text().split(",") if a.strip()],
+            greeting=self.greeting.text().strip(),
             mic_device=self.mic.currentData(), voice=self.voice.currentData(),
             speak_replies=self.speak.isChecked(), precise_mode=self.precise.isChecked(),
             browser=self.browser.currentData(), start_with_windows=self.autostart.isChecked())

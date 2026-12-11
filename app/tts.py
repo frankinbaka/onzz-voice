@@ -16,8 +16,13 @@ def _play_mp3(path):
 
 def _speak_edge(text, voice):
     import edge_tts
-    path = os.path.join(tempfile.gettempdir(), "onzzvoice_tts.mp3")
-    asyncio.run(edge_tts.Communicate(text, voice).save(path))
+    import hashlib
+    # frases repetidas (como a saudação) ficam guardadas e tocam na hora
+    cache = os.path.join(tempfile.gettempdir(), "onzzvoice_tts")
+    os.makedirs(cache, exist_ok=True)
+    path = os.path.join(cache, hashlib.md5(f"{voice}|{text}".encode()).hexdigest() + ".mp3")
+    if not os.path.isfile(path) or os.path.getsize(path) == 0:
+        asyncio.run(edge_tts.Communicate(text, voice).save(path))
     _play_mp3(path)
 
 

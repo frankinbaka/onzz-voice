@@ -97,6 +97,8 @@ class Listener:
                     except queue.Empty:
                         continue
                     if (self.paused and not self._capture_cb) or self.speaker.speaking.is_set():
+                        if awaiting_until:  # o tempo para falar o pedido só conta depois da resposta
+                            awaiting_until = time.time() + AWAIT_SECONDS
                         self._emit("level", 0.0)
                         rec.Reset()
                         continue
