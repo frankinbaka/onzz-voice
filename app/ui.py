@@ -270,7 +270,7 @@ class MainWindow(QMainWindow):
                                  heard=b.heard.emit, command=b.command.emit, level=b.level.emit)
         b.status.connect(self._on_status)
         b.partial.connect(lambda t: self.live.setText(t))
-        b.heard.connect(lambda t: self.live.setText(t))
+        b.heard.connect(self._on_heard)
         b.command.connect(self._on_command)
         b.log.connect(self._log)
         b.wake_captured.connect(self._on_wake_captured)
@@ -658,6 +658,15 @@ class MainWindow(QMainWindow):
     def _toggle_pause(self):
         self.listener.paused = not self.listener.paused
         self._on_status("paused" if self.listener.paused else "listening")
+
+    def _on_heard(self, text):
+        self.live.setText(text)
+        if getattr(self, "state", "") != "listening":
+            return
+        found, _ = matcher.split_wake(text, [self.cfg["wake_word"], *self.cfg.get("wake_aliases", [])])
+        if not found:
+            self.status_sub.setText(f"Ouvi, mas sem o nome “{self.cfg['wake_word']}”. Diga o nome antes do "
+                                    "comando, ou use 🎤 Gravar como eu falo em Configurações.")
 
     def _typed_command(self):
         t = self.test_input.text().strip()

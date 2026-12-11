@@ -45,17 +45,39 @@ def find_command(text, commands, threshold=0.75):
     return (best, best_score) if best_score >= threshold else (None, best_score)
 
 
-def split_wake(text, wake_words):
-    """Se a frase contém a palavra de ativação, devolve (True, resto da frase)."""
+PHONETIC = [("zz", "s"), ("ss", "s"), ("ce", "se"), ("ci", "si"), ("qu", "c"), ("ph", "f"), ("z", "s"),
+            ("x", "s"), ("w", "v"), ("y", "i"), ("k", "c"), ("h", ""), ("oi", "o"), ("ou", "o")]
+
+
+def sound_key(tokens):
+    """Chave de som aproximada em português: 'onzz voice' e 'o inss voz' ficam parecidas."""
+    s = "".join(tokens)
+    for a, b in PHONETIC:
+        s = s.replace(a, b)
+    return re.sub(r"(.)\1+", r"\1", s)
+
+
+def split_wake(text, wake_words, threshold=0.78):
+    """Se a frase contém o nome do assistente (mesmo escrito diferente), devolve (True, resto)."""
     tokens = normalize(text)
-    for w in sorted(wake_words, key=lambda w: -len(normalize(w))):
-        wt = normalize(w)
-        if not wt:
-            continue
-        n = len(wt)
-        for i in range(len(tokens) - n + 1):
-            if tokens[i:i + n] == wt:
-                return True, " ".join(tokens[i + n:])
+    keys = {sound_key(normalize(w)) for w in wake_words if normalize(w)}
+    best = None  # (score, inicio, fim)
+    for i in range(len(tokens)):
+        for n in range(1, 5):
+            if i + n > len(tokens):
+                break
+            k = sound_key(tokens[i:i + n])
+            for wk in keys:
+                if len(wk) < 5:  # nomes curtos ("pc"): só som idêntico, para não disparar à toa
+                    score = 1.0 if k == wk else 0.0
+                else:
+                    score = difflib.SequenceMatcher(None, k, wk).ratio()
+                if score >= threshold and (best is None or (i, -score) < (best[1], -best[0])):
+                    best = (score, i, i + n)
+        if best:  # a primeira ocorrência na frase vence
+            break
+    if best:
+        return True, " ".join(tokens[best[2]:])
     return False, ""
 
 
