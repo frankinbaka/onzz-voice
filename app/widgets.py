@@ -109,7 +109,7 @@ class Background(QWidget):
 class Orb(QWidget):
     """O anel da logo ONZZ com barras de voz que reagem ao microfone."""
 
-    COLORS = {"listening": MINT2, "awaiting": CYAN, "paused": MUTED, "off": "#3a4a6e", "loading": MUTED}
+    COLORS = {"listening": MINT2, "awaiting": CYAN, "thinking": CYAN, "paused": MUTED, "off": "#3a4a6e", "loading": MUTED}
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -140,7 +140,7 @@ class Orb(QWidget):
         side = min(self.width(), self.height())
         cx, cy = self.width() / 2, self.height() / 2
         R = side * 0.33
-        active = self.state in ("listening", "awaiting")
+        active = self.state in ("listening", "awaiting", "thinking")
         color = QColor(self.COLORS.get(self.state, MUTED))
 
         if active:  # brilho pulsando

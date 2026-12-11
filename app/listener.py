@@ -14,8 +14,9 @@ AWAIT_SECONDS = 6
 class Listener:
     """Callbacks: status(str), partial(str), heard(str), command(str), level(float)."""
 
-    def __init__(self, speaker, **callbacks):
+    def __init__(self, speaker, transcriber=None, **callbacks):
         self.speaker = speaker
+        self.transcriber = transcriber
         self.cb = callbacks
         self.cfg = None
         self.model_path = None
@@ -53,6 +54,39 @@ class Listener:
     def stop(self):
         self._stop.set()
 
+    def _deliver(self, utt, vosk_text, vosk_rest, wake_words, mode):
+        """Manda o pedido: pelo Whisper (preciso) quando disponível, senão o texto do Vosk."""
+        tr = self.transcriber
+        try:
+            use_whisper = tr is not None and len(utt) > 8000 and tr.ready_for(self.cfg)
+        except Exception:
+            use_whisper = False
+        if not use_whisper:
+            self._emit("command", vosk_rest)
+            self._emit("status", "listening")
+            return
+
+        def work():
+            self._emit("status", "thinking")
+            cmd = vosk_rest
+            try:
+                text = tr.transcribe(utt, self.cfg).strip(" .!?")
+                if text:
+                    if mode == "wake":
+                        found, rest = matcher.split_wake(text, wake_words)
+                        if not found:  # tira do começo as palavras que eram o nome
+                            n_wake = max(1, len(vosk_text.split()) - len(vosk_rest.split()))
+                            rest = " ".join(text.split()[n_wake:])
+                        cmd = rest.strip(" ,.!?") or vosk_rest
+                    else:
+                        cmd = text
+                    self._emit("heard", text)
+            except Exception:
+                pass
+            self._emit("command", cmd)
+            self._emit("status", "listening")
+        threading.Thread(target=work, daemon=True).start()
+
     def _make_recognizer(self, model):
         import vosk
         if self.cfg.get("precise_mode") and not self._capture_cb:
@@ -89,6 +123,7 @@ class Listener:
                     return
                 continue
             awaiting_until = 0.0
+            utt = bytearray()  # áudio da frase atual, para o Whisper
             with stream:
                 self._emit("status", "paused" if self.paused else "listening")
                 while not self._stop.is_set() and not self._reload.is_set():
@@ -101,7 +136,11 @@ class Listener:
                             awaiting_until = time.time() + AWAIT_SECONDS
                         self._emit("level", 0.0)
                         rec.Reset()
+                        utt.clear()
                         continue
+                    utt.extend(data)
+                    if len(utt) > 16000 * 2 * 15:  # guarda no máximo 15 s
+                        del utt[:len(utt) - 16000 * 2 * 15]
                     samples = np.frombuffer(data, dtype=np.int16)
                     self._emit("level", min(1.0, float(np.abs(samples).mean()) / 3000.0))
                     if awaiting_until and time.time() > awaiting_until:
@@ -109,6 +148,7 @@ class Listener:
                         self._emit("status", "listening")
                     if rec.AcceptWaveform(data):
                         text = json.loads(rec.Result()).get("text", "").replace("[unk]", "").strip()
+                        audio, utt = bytes(utt), bytearray()
                         if not text:
                             continue
                         self._emit("heard", text)
@@ -120,15 +160,13 @@ class Listener:
                         found, rest = matcher.split_wake(text, wake_words)
                         if found and rest:
                             awaiting_until = 0.0
-                            self._emit("command", rest)
-                            self._emit("status", "listening")
+                            self._deliver(audio, text, rest, wake_words, "wake")
                         elif found:
                             awaiting_until = time.time() + AWAIT_SECONDS
                             self._emit("status", "awaiting")
                         elif awaiting_until:
                             awaiting_until = 0.0
-                            self._emit("command", text)
-                            self._emit("status", "listening")
+                            self._deliver(audio, text, text, wake_words, "await")
                     else:
                         p = json.loads(rec.PartialResult()).get("partial", "").replace("[unk]", "").strip()
                         if p:

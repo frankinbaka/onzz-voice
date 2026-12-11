@@ -63,6 +63,30 @@ DEFAULT_COMMANDS = [
          [{"type": "program", "value": "notepad.exe"}], "Abrindo o Bloco de Notas"),
     _cmd("CapCut", ["abrir capcut", "abre o capcut", "capcut"],
          [{"type": "program", "value": r"%LOCALAPPDATA%\CapCut\Apps\CapCut.exe"}], "Abrindo o CapCut"),
+    _cmd("O que mais usa memória", ["o que está consumindo mais memória", "o que mais usa memória",
+                                    "qual programa usa mais memória", "o que está pesando na memória"],
+         [{"type": "system", "value": "top_ram"}], ""),
+    _cmd("O que mais usa o processador", ["o que está usando mais processador", "o que mais usa o processador",
+                                          "qual programa usa mais processador", "o que mais usa cpu"],
+         [{"type": "system", "value": "top_cpu"}], ""),
+    _cmd("Resumo do PC", ["como está o pc", "como está o computador", "status do pc", "resumo do pc"],
+         [{"type": "system", "value": "summary"}], ""),
+    _cmd("Espaço nos discos", ["espaço no disco", "quanto espaço livre", "espaço livre", "armazenamento"],
+         [{"type": "system", "value": "disks"}], ""),
+    _cmd("Tempo ligado", ["quanto tempo o pc está ligado", "há quanto tempo está ligado", "tempo ligado"],
+         [{"type": "system", "value": "uptime"}], ""),
+    _cmd("Versão do Windows", ["qual a versão do windows", "versão do windows", "informações do sistema",
+                               "qual o meu processador", "configuração do pc"],
+         [{"type": "system", "value": "windows"}], ""),
+    _cmd("Placa de vídeo", ["placa de vídeo", "uso da placa de vídeo", "qual a minha placa de vídeo"],
+         [{"type": "system", "value": "gpu"}], ""),
+    _cmd("Internet", ["a internet está funcionando", "como está a internet", "qual o meu ip", "tenho internet"],
+         [{"type": "system", "value": "network"}], ""),
+    _cmd("Bateria", ["bateria", "quanto de bateria"], [{"type": "system", "value": "battery"}], ""),
+    _cmd("Programas instalados", ["quantos programas tenho instalados", "programas instalados"],
+         [{"type": "system", "value": "programs"}], ""),
+    _cmd("Programas abertos", ["quais programas estão abertos", "programas abertos", "o que está aberto"],
+         [{"type": "system", "value": "open_apps"}], ""),
     _cmd("Que horas são", ["que horas são", "horas", "me fala as horas"],
          [{"type": "system", "value": "time"}], ""),
     _cmd("Aumentar volume", ["aumentar volume", "aumenta o volume", "mais volume"],
@@ -79,7 +103,7 @@ DEFAULT_COMMANDS = [
          [{"type": "system", "value": "cancel_shutdown"}], "Desligamento cancelado"),
 ]
 
-DEFAULTS_VERSION = 2  # suba quando adicionar comandos padrão novos
+DEFAULTS_VERSION = 3  # suba quando adicionar comandos padrão novos
 
 VOICES = [  # vozes de IA (Microsoft neural, precisam de internet); offline usa a voz do Windows
     ("edge:pt-BR-FranciscaNeural", "IA · Francisca (feminina)"),
@@ -95,6 +119,7 @@ DEFAULT_CONFIG = {
     "voice": "edge:pt-BR-FranciscaNeural",
     "speak_replies": True,
     "greeting": "Oi, como posso ajudar?",
+    "asr": "small",
     "precise_mode": False,
     "browser": "chrome",
     "start_with_windows": False,

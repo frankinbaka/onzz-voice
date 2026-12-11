@@ -1,4 +1,4 @@
-# ONZZ Voice — assistente de voz para Windows (ONZZ Labs)
+﻿# ONZZ Voice — assistente de voz para Windows (ONZZ Labs)
 
 ## Instalar
 Rode `dist\ONZZVoice-Setup-1.0.0.exe`. Na primeira vez, clique em **Baixar modelo de voz** (31 MB, uma vez só;
@@ -13,6 +13,18 @@ Diga o nome do assistente (padrão: **PC**) e o comando, na mesma frase ou depoi
 
 Fechar a janela deixa ele na bandeja (perto do relógio), sempre ouvindo. Com a janela fechada, as respostas
 também aparecem como notificação.
+
+## Sem cadastrar nada
+- "abrir X": abre qualquer programa do menu Iniciar (Discord, Steam, Calculadora, jogos) ou site conhecido (100+ marcas).
+- "pesquisa X no YouTube" / "procura X no Mercado Livre" / "pesquisa X" (usa o último site aberto, ou o Google).
+- "fecha o X": fecha um programa aberto (como clicar no X da janela).
+- Perguntas do PC: o que mais usa memória/processador, espaço nos discos, versão do Windows, placa de vídeo,
+  internet e IP, tempo ligado, programas abertos e instalados.
+
+## Precisão (Whisper)
+O nome do assistente é ouvido pelo Vosk (leve, sempre ligado). O pedido é transcrito pelo Whisper (offline),
+que entende nomes em inglês. Baixe em Configurações > Precisão dos pedidos (small ~460 MB, ou base ~140 MB).
+Medição com 206 áudios de teste "abrir <marca>": Vosk 41%, Whisper base 65% (0,75 s), Whisper small 82% (2,3 s).
 
 ## Dicas
 - Palavras estrangeiras (Netflix, Chrome, Afterburner, CapCut) o modelo pode escrever diferente. No editor do

@@ -7,7 +7,7 @@ import subprocess
 import time
 import webbrowser
 
-from . import sensors
+from . import pcinfo, sensors
 
 ACTION_TYPES = {
     "url": "Abrir site",
@@ -24,6 +24,17 @@ DICTATION_WORDS = {"anote", "anota", "anotar", "escreve", "escreva", "escrever",
 SYSTEM_ACTIONS = {
     "temperature": "Falar a temperatura do PC",
     "ram": "Falar o uso de memória RAM",
+    "top_ram": "Falar o que mais usa memória",
+    "top_cpu": "Falar o que mais usa o processador",
+    "summary": "Resumo do PC (uso e temperatura)",
+    "disks": "Falar o espaço livre nos discos",
+    "uptime": "Falar há quanto tempo o PC está ligado",
+    "windows": "Falar a versão do Windows e o hardware",
+    "gpu": "Falar dados da placa de vídeo",
+    "network": "Falar se a internet está funcionando",
+    "battery": "Falar a bateria",
+    "programs": "Falar quantos programas estão instalados",
+    "open_apps": "Falar os programas abertos",
     "cpu": "Falar o uso do processador",
     "time": "Falar as horas",
     "volume_up": "Aumentar volume",
@@ -49,9 +60,11 @@ def chrome_path():
     return next((p for p in CHROME_PATHS if os.path.isfile(p)), shutil.which("chrome"))
 
 
-def _open_url(url, browser):
+def open_url(url, browser):
+    from . import launcher
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
+    launcher.note_url(url)
     chrome = chrome_path() if browser == "chrome" else None
     if chrome:
         subprocess.Popen([chrome, url])
@@ -71,6 +84,12 @@ def _key(vk, times=1):
 def _system(name):
     if name == "temperature":
         return sensors.describe(sensors.read_temperatures())
+    info = {"top_ram": pcinfo.top_ram, "top_cpu": pcinfo.top_cpu, "summary": pcinfo.summary,
+            "disks": pcinfo.disks, "uptime": pcinfo.uptime, "windows": pcinfo.windows_info, "gpu": pcinfo.gpu,
+            "network": pcinfo.network, "battery": pcinfo.battery, "programs": pcinfo.installed_count,
+            "open_apps": pcinfo.open_apps_text}
+    if name in info:
+        return info[name]()
     if name == "ram":
         return sensors.describe_ram()
     if name == "cpu":
@@ -181,7 +200,7 @@ def run_action(action, cfg, text=""):
     if kind == "note":
         return _note(value, extract_dictation(text))
     if kind == "url":
-        return _open_url(value, cfg.get("browser", "chrome"))
+        return open_url(value, cfg.get("browser", "chrome"))
     if kind == "program":
         if not os.path.exists(os.path.expandvars(value)) and not shutil.which(value):
             return f"Não encontrei o programa {os.path.basename(value) or value}"

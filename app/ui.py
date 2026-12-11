@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFram
                                QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QScrollArea, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from . import actions, config, matcher
+from . import actions, asr, brands, config, launcher, matcher
 from .listener import Listener
 from .tts import Speaker
 from .widgets import QSS, Background, GradientLabel, Orb
@@ -60,6 +60,7 @@ class Bridge(QObject):
     level = Signal(float)
     log = Signal(str, str)
     wake_captured = Signal(str)
+    asr_done = Signal()
 
 
 # ---------------------------------------------------------------- download do modelo
@@ -254,6 +255,7 @@ class MainWindow(QMainWindow):
     STATUS_TEXT = {
         "listening": ("Ouvindo", "Diga “{w}” e o comando"),
         "awaiting": ("Pode falar", "Estou ouvindo o seu pedido…"),
+        "thinking": ("Entendendo", "Transcrevendo o seu pedido…"),
         "paused": ("Pausado", "Clique em Ativar para voltar a ouvir"),
         "loading": ("Carregando", "Preparando o reconhecimento de voz…"),
         "nomodel": ("Falta o modelo de voz", "Baixe o pacote de voz em português (cerca de 31 MB, uma vez só)"),
@@ -266,7 +268,8 @@ class MainWindow(QMainWindow):
         self.speaker.voice_name = self.cfg.get("voice", "")
         self.bridge = Bridge()
         b = self.bridge
-        self.listener = Listener(self.speaker, status=b.status.emit, partial=b.partial.emit,
+        self.transcriber = asr.Transcriber()
+        self.listener = Listener(self.speaker, self.transcriber, status=b.status.emit, partial=b.partial.emit,
                                  heard=b.heard.emit, command=b.command.emit, level=b.level.emit)
         b.status.connect(self._on_status)
         b.partial.connect(lambda t: self.live.setText(t))
@@ -274,6 +277,7 @@ class MainWindow(QMainWindow):
         b.command.connect(self._on_command)
         b.log.connect(self._log)
         b.wake_captured.connect(self._on_wake_captured)
+        b.asr_done.connect(self._asr_finished)
 
         self.icon = QIcon(config.resource_path("assets", "icon.ico"))
         self.setWindowIcon(self.icon)
@@ -529,7 +533,7 @@ class MainWindow(QMainWindow):
         self.speak = QCheckBox("Responder falando")
         self.speak.setChecked(self.cfg.get("speak_replies", True))
         s.addWidget(self.speak)
-        self.precise = QCheckBox("Modo preciso: só reconhece palavras dos seus comandos (mais exato, mas ignora palavras que o modelo não conhece)")
+        self.precise = QCheckBox("Modo restrito: só palavras dos seus comandos")
         self.precise.setChecked(self.cfg.get("precise_mode", False))
         s.addWidget(self.precise)
 
@@ -539,9 +543,26 @@ class MainWindow(QMainWindow):
         self.browser.addItem("Navegador padrão do Windows", "default")
         self.browser.setCurrentIndex(max(0, self.browser.findData(self.cfg.get("browser", "chrome"))))
         s.addWidget(self.browser)
-        self.autostart = QCheckBox("Iniciar junto com o Windows (fica na bandeja, perto do relógio)")
+        self.autostart = QCheckBox("Iniciar junto com o Windows (na bandeja)")
         self.autostart.setChecked(self.cfg.get("start_with_windows", False))
         s.addWidget(self.autostart)
+
+        s = section("PRECISÃO DOS PEDIDOS (WHISPER)")
+        s.addWidget(label("O nome do assistente é ouvido pelo modelo leve; o pedido é transcrito pelo Whisper, "
+                          "que entende nomes em inglês (Netflix, Spotify, Discord...). Funciona sem internet.",
+                          "muted", True))
+        self.asr_box = QComboBox()
+        for k, (lbl, _repo) in asr.SIZES.items():
+            self.asr_box.addItem(lbl, k)
+        self.asr_box.addItem("Básico (só o modelo leve, mais fraco com nomes em inglês)", "off")
+        self.asr_box.setCurrentIndex(max(0, self.asr_box.findData(self.cfg.get("asr", "small"))))
+        s.addWidget(self.asr_box)
+        self.asr_label = label("", "muted", True)
+        s.addWidget(self.asr_label)
+        self.asr_btn = btn("Baixar modelo de precisão", "ghost", self._download_asr)
+        s.addWidget(self.asr_btn, 0, Qt.AlignLeft)
+        self.asr_box.currentIndexChanged.connect(self._refresh_asr_label)
+        self._refresh_asr_label()
 
         s = section("MODELO DE VOZ")
         self.model_label = label("", "muted", True)
@@ -554,6 +575,9 @@ class MainWindow(QMainWindow):
         self._refresh_model_label()
 
         col.addStretch()
+        for cb in holder.findChildren(QComboBox):  # textos longos não alargam a tela
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(12)
         scroll.setWidget(holder)
         v.addWidget(scroll, 1)
         save_row = QHBoxLayout()
@@ -631,6 +655,12 @@ class MainWindow(QMainWindow):
             self._on_status("nomodel")
             return
         self.listener.start(self.cfg, path)
+        size = self.cfg.get("asr", "small")
+        if size != "off" and asr.is_installed(size):  # carrega já, para o 1º pedido não demorar
+            threading.Thread(target=lambda: self.transcriber.ready_for(self.cfg), daemon=True).start()
+        elif size != "off":
+            self._log("ℹ", "Para entender nomes em inglês (Netflix, Spotify...), baixe o modelo de precisão "
+                           "em Configurações")
 
     def _on_status(self, s):
         prev, self.state = getattr(self, "state", None), s
@@ -686,11 +716,21 @@ class MainWindow(QMainWindow):
             self._on_command(t)
 
     def _on_command(self, text):
+        # nomes em inglês ditos em português ("néti fliques") viram o nome certo ("netflix")
+        canon, found = brands.canonicalize(text)
+        if found:
+            self.live.setText(canon)
+            text = canon  # sem marca na frase, o texto original fica (com acentos, para ditados)
+        kind, _ = launcher.verb_of(text)
+        if kind in ("search", "close"):  # pesquisar e fechar são sempre genéricos
+            return self._generic(text)
         # num ditado ("anota comprar pão") só a parte até "anota" escolhe o comando
         words = text.split()
         cut = next((i for i, w in enumerate(words) if w.lower() in actions.DICTATION_WORDS), None)
         key = " ".join(words[:cut + 1]) if cut is not None else text
         cmd, _ = matcher.find_command(key, self.cfg["commands"])
+        if not cmd and kind == "open":
+            return self._generic(text)
         if not cmd:
             self._log("?", f"Não entendi: “{text}”")
             if self.cfg.get("speak_replies"):
@@ -704,6 +744,22 @@ class MainWindow(QMainWindow):
                 self.bridge.log.emit("💬", msg)
             if msg and self.cfg.get("speak_replies"):
                 self.speaker.say(msg)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _generic(self, text):
+        def work():
+            try:
+                msg = launcher.handle(text, self.cfg)
+            except Exception as e:
+                msg = f"Erro: {e}"
+            if not msg:
+                msg = "Não entendi"
+                self.bridge.log.emit("?", f"Não entendi: “{text}”")
+            else:
+                self.bridge.log.emit("💬", msg)
+            if self.cfg.get("speak_replies"):
+                self.speaker.say(msg)
+        self._log("▶", f"“{text}”")
         threading.Thread(target=work, daemon=True).start()
 
     def _notify(self, text):
@@ -748,7 +804,7 @@ class MainWindow(QMainWindow):
         self.cfg.update(
             wake_word=wake,
             wake_aliases=[a.strip() for a in self.aliases.text().split(",") if a.strip()],
-            greeting=self.greeting.text().strip(),
+            greeting=self.greeting.text().strip(), asr=self.asr_box.currentData(),
             mic_device=self.mic.currentData(), voice=self.voice.currentData(),
             speak_replies=self.speak.isChecked(), precise_mode=self.precise.isChecked(),
             browser=self.browser.currentData(), start_with_windows=self.autostart.isChecked())
@@ -762,9 +818,44 @@ class MainWindow(QMainWindow):
             self._on_status(self.state)
         self.tray.showMessage(config.APP_NAME, "Configurações salvas.", self.icon, 2000)
 
+    def _refresh_asr_label(self):
+        size = self.asr_box.currentData()
+        if size == "off":
+            self.asr_label.setText("Usando só o modelo leve.")
+            self.asr_btn.hide()
+        elif asr.is_installed(size):
+            self.asr_label.setText("Instalado e pronto.")
+            self.asr_btn.hide()
+        else:
+            self.asr_label.setText("Ainda não baixado. Até baixar, ele usa o modelo leve.")
+            self.asr_btn.show()
+
+    def _download_asr(self):
+        size = self.asr_box.currentData()
+        self.asr_btn.setEnabled(False)
+        self.asr_btn.setText("Baixando… (pode levar alguns minutos)")
+
+        def work():
+            try:
+                asr.download(size)
+                self.bridge.log.emit("✔", "Modelo de precisão instalado")
+            except Exception as e:
+                self.bridge.log.emit("?", f"Falha ao baixar o modelo de precisão: {e}")
+            self.bridge.asr_done.emit()
+        threading.Thread(target=work, daemon=True).start()
+
+    def _asr_finished(self):
+        self.asr_btn.setEnabled(True)
+        self.asr_btn.setText("Baixar modelo de precisão")
+        self._refresh_asr_label()
+        if asr.is_installed(self.asr_box.currentData()):
+            self.cfg["asr"] = self.asr_box.currentData()
+            config.save(self.cfg)
+            threading.Thread(target=lambda: self.transcriber.ready_for(self.cfg), daemon=True).start()
+
     def _refresh_model_label(self):
         p = config.model_dir(self.cfg)
-        self.model_label.setText(f"Instalado em: {p}" if p else
+        self.model_label.setText(f"Instalado em: {p}".replace("\\", "\\\u200b") if p else
                                  "Nenhum modelo instalado. O padrão é o Vosk português (31 MB), "
                                  "que funciona sem internet depois de baixado.")
 
